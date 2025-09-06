@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (e.g., v1.0.0)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: mac
+          - os: ubuntu-latest
+            platform: linux
+          - os: windows-latest
+            platform: win
+
+    steps:
+      - name: Check out Git repository
+        uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+
+      - name: Setup npm cache
+        uses: actions/cache@v3
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node-
+
+      - name: Clean package manager cache
+        shell: bash
+        run: |
+          echo "Cleaning package manager cache..."
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            if [ -d "node_modules" ]; then
+              rm -rf node_modules || true
+            fi
+            npm cache clean --force || true
+          else
+            rm -rf node_modules || true
+            npm cache clean --force || true
+          fi
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          echo "Installing dependencies with npm..."
+          npm ci
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          echo "Installing Linux dependencies for Electron..."
+          sudo apt-get update
+          sudo apt-get install -y libnss3-dev libatk-bridge2.0-dev libdrm2 libxkbcommon-dev libxss1 libasound2-dev libxtst6 libatspi2.0-0 libdrm2 libxdamage1 libxrandr2 libgbm1 libxcomposite1 libxcursor1 libxi6 libgtk-3-0
+          echo "Linux dependencies installed successfully"
+
+      - name: Build and release for platform
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          CSC_LINK: ""
+          CSC_KEY_PASSWORD: ""
+          DEBUG: "electron-builder"
+        run: |
+          echo "Starting build for platform: ${{ matrix.platform }}"
+          echo "Node version: $(node --version)"
+          echo "npm version: $(npm --version)"
+          echo "Current directory: $(pwd)"
+
+          echo "Running npm run build..."
+          npm run build
+
+          echo "Running electron-builder..."
+          npm run release
+
+          echo "Build completed for ${{ matrix.platform }}"
+
+      - name: Debug - List build artifacts
+        shell: bash
+        run: |
+          echo "Listing release directory contents:"
+          ls -la release/ || echo "No release directory found"
+          echo "Listing all build outputs:"
+          find . -name "*.dmg" -o -name "*.zip" -o -name "*.exe" -o -name "*.AppImage" 2>/dev/null || echo "No build artifacts found"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        if: always() && hashFiles('release/**') != ''
+        continue-on-error: true
+        with:
+          name: release-${{ matrix.os }}
+          path: release/
